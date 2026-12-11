@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Symulator SDRAM — ACTIVATE, READ, WRITE, PRECHARGE</title>
+<meta name="claude:search" content="Interaktywny symulator pamięci SDRAM z interfejsem synchronicznym. Użytkownik wydaje komendy ACTIVATE, READ, WRITE i PRECHARGE takt po takcie albo zleca żądania wbudowanemu kontrolerowi, a strona pokazuje stany banków, bufor wiersza i przebiegi czasowe sygnałów CLK, CS#, RAS#, CAS#, WE#, adresu i DQ. Przypomina diagram czasowy z noty katalogowej DRAM połączony z wizualizacją macierzy pamięci, z parametrami CL, tRCD, tRP, tRAS i długością burstu.">
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--fg:#1b1f24;--muted:#66707c;--line:#d9dde3;--acc:#2f6fdb;--act:#1f9d55;--rd:#2f6fdb;--wr:#d9822b;--pre:#c2410c;--err:#d6336c;--nop:#9aa3ad;--rowbg:#e6f0ff;--cell:#eef0f3;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#121417;--panel:#1b1e23;--fg:#e6e8eb;--muted:#9aa3ad;--line:#2f343b;--acc:#6ea0ff;--act:#3ecf7a;--rd:#6ea0ff;--wr:#f0a050;--pre:#ff7a45;--err:#ff6b9a;--nop:#5d6670;--rowbg:#1f2e4a;--cell:#262a30}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1280px;margin:0 auto;padding:16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:14px;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+button,select,input{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 9px}button{cursor:pointer}button:hover{border-color:var(--acc)}
+.mono{font-family:var(--mono)}.muted{color:var(--muted)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+header p{margin:0;color:var(--muted);max-width:900px}
+</style>
+<header style="margin-bottom:12px">
+  <h1>Symulator SDRAM — interfejs synchroniczny</h1>
+  <p>Każde kliknięcie komendy to jedno zbocze narastające CLK. Wiersz musi zostać otwarty (<b>ACTIVATE</b>) do bufora wiersza (wzmacniacze odczytu), zanim można z niego czytać (<b>READ</b>) lub pisać (<b>WRITE</b>); przed otwarciem innego wiersza w tym samym banku trzeba go zamknąć (<b>PRECHARGE</b>). Wartość komórki koduje jej adres: <span class="mono">0xBRRC</span> = bank, wiersz, kolumna.</p>
+</header>
+
+<style>
+.grid{display:grid;grid-template-columns:330px 1fr;gap:12px}@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px}.row label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:2px}
+.row input,.row select{width:64px}.cmd{font-weight:600;border-width:2px}
+.c-ACT{border-color:var(--act);color:var(--act)}.c-READ{border-color:var(--rd);color:var(--rd)}.c-WRITE{border-color:var(--wr);color:var(--wr)}.c-PRE,.c-PREA{border-color:var(--pre);color:var(--pre)}
+.sep{border-top:1px solid var(--line);margin:10px 0}
+.params input{width:52px}.stats{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:13px}.stats b{font-family:var(--mono)}
+.hint{font-size:12px;color:var(--muted);margin:4px 0 0}
+</style>
+<div class="grid">
+<div class="panel" id="ctl">
+  <h2>Komendy (ręcznie)</h2>
+  <div class="row">
+    <label>Bank<select id="iB"><option>0</option><option>1</option><option>2</option><option>3</option></select></label>
+    <label>Wiersz<input id="iR" type="number" min="0" max="15" value="2"></label>
+    <label>Kolumna<input id="iC" type="number" min="0" max="15" value="0"></label>
+    <label>Dane (hex)<input id="iD" class="mono" value="BEEF" style="width:70px"></label>
+  </div>
+  <div class="row">
+    <button class="cmd c-ACT" data-op="ACT">ACTIVATE</button>
+    <button class="cmd c-READ" data-op="READ">READ</button>
+    <button class="cmd c-WRITE" data-op="WRITE">WRITE</button>
+  </div>
+  <div class="row">
+    <button class="cmd c-PRE" data-op="PRE">PRECHARGE</button>
+    <button class="cmd c-PREA" data-op="PREA">PRECHARGE ALL</button>
+    <button class="cmd" data-op="NOP">NOP</button>
+  </div>
+  <p class="hint">READ/WRITE podają tylko adres kolumny — wiersz jest ten, który bank ma aktualnie otwarty. Ręczne komendy nie są sprawdzane przed wydaniem: naruszenie timingu zostanie zaznaczone na czerwono, a układ zignoruje komendę.</p>
+  <div class="sep"></div>
+  <h2>Kontroler pamięci</h2>
+  <div class="row">
+    <button id="qR">+ żądanie odczytu</button><button id="qW">+ żądanie zapisu</button>
+  </div>
+  <div class="row" style="font-size:13px"><label style="flex-direction:row;align-items:center;gap:6px;color:var(--fg)"><input type="checkbox" id="look" style="width:auto"> lookahead — przygotowuj inne banki równolegle</label></div>
+  <div class="row"><select id="scn" style="width:100%">
+    <option value="hit">Scenariusz: row hit — 3 odczyty z jednego wiersza</option>
+    <option value="miss">Scenariusz: row miss — zmiana wiersza w banku</option>
+    <option value="wr">Scenariusz: zapis, potem odczyt</option>
+    <option value="il">Scenariusz: 4 banki (porównaj z lookahead)</option>
+    <option value="err">Scenariusz: błędy — READ za wcześnie, PRE za wcześnie</option>
+  </select></div>
+  <div class="row"><button id="load">Załaduj scenariusz (reset)</button></div>
+  <div id="queue" class="mono" style="font-size:12px;min-height:18px"></div>
+  <div class="sep"></div>
+  <h2>Zegar</h2>
+  <div class="row">
+    <button id="tick" title="Spacja">Takt ▶</button><button id="play">Start</button><button id="reset">Reset</button>
+    <input id="spd" type="range" min="80" max="1000" value="400" style="width:90px;padding:0" title="Prędkość">
+  </div>
+  <div class="sep"></div>
+  <h2>Parametry (w taktach)</h2>
+  <div class="row params">
+    <label>CL<input id="pCL" type="number" min="1" max="4" value="3"></label>
+    <label>tRCD<input id="ptRCD" type="number" min="1" max="8" value="3"></label>
+    <label>tRP<input id="ptRP" type="number" min="1" max="8" value="3"></label>
+    <label>tRAS<input id="ptRAS" type="number" min="1" max="16" value="6"></label>
+    <label>tWR<input id="ptWR" type="number" min="1" max="4" value="2"></label>
+    <label>BL<select id="pBL"><option>1</option><option>2</option><option selected>4</option><option>8</option></select></label>
+  </div>
+  <p class="hint">CL – opóźnienie CAS (READ→dane); tRCD – ACT→READ/WRITE; tRP – PRE→ACT; tRAS – min. czas otwarcia wiersza (ACT→PRE); tWR – ostatnie dane zapisu→PRE; BL – długość burstu.</p>
+  <div class="sep"></div>
+  <h2>Statystyki</h2>
+  <div class="stats" id="stats"></div>
+</div>
+
+<style>
+.banks{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}@media (max-width:640px){.banks{grid-template-columns:repeat(2,1fr)}}
+.bank{border:1px solid var(--line);border-radius:8px;padding:8px;cursor:pointer}.bank.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.bh{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:600}
+.badge{font-size:11px;font-weight:600;padding:1px 6px;border-radius:10px;font-family:var(--mono)}
+.st-IDLE{background:var(--cell);color:var(--muted)}.st-ACT{background:var(--act);color:#fff}.st-OPEN{background:var(--rd);color:#fff}.st-PRE{background:var(--pre);color:#fff}
+.arr{display:grid;grid-template-columns:repeat(16,1fr);gap:1px}.cel{aspect-ratio:1;background:var(--cell);border-radius:1px}
+.cel.open{background:var(--rowbg)}.cel.hitR{background:var(--rd)}.cel.hitW{background:var(--wr)}.cel.wl{outline:1px solid var(--act)}
+.rb{display:grid;grid-template-columns:repeat(16,1fr);gap:1px;margin-top:6px;padding-top:6px;border-top:2px dashed var(--line)}.rb .cel{aspect-ratio:auto;height:10px}
+.rb .full{background:var(--act);opacity:.6}.rb .hitR{background:var(--rd);opacity:1}.rb .hitW{background:var(--wr);opacity:1}
+.rbl{font-size:10px;color:var(--muted);margin-top:3px}
+.detail{margin-top:10px;font-size:12px}.hexrow{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin-top:4px}
+.hexrow span{font-family:var(--mono);text-align:center;background:var(--cell);border-radius:4px;padding:2px 0}.hexrow span.on{background:var(--rd);color:#fff}
+</style>
+<div class="panel">
+  <h2>Macierz pamięci — 4 banki × 16 wierszy × 16 kolumn</h2>
+  <div class="banks" id="banks"></div>
+  <div class="detail" id="detail"></div>
+</div>
+</div>
+
+<style>
+#wavebox{margin-top:12px}#wave{width:100%;display:block;overflow:visible}
+#wave text{font-family:var(--mono);font-size:10px;fill:var(--fg)}#wave .lbl{font-size:11px;font-weight:600}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+</style>
+<div class="panel" id="wavebox">
+  <h2>Przebiegi czasowe (ostatnie takty + zaplanowane dane DQ)</h2>
+  <svg id="wave" height="250"></svg>
+  <div class="legend">
+    <span><i style="background:var(--act)"></i>ACT (RAS#=0)</span><span><i style="background:var(--rd)"></i>READ (CAS#=0)</span>
+    <span><i style="background:var(--wr)"></i>WRITE (CAS#=0, WE#=0)</span><span><i style="background:var(--pre)"></i>PRE (RAS#=0, WE#=0)</span>
+    <span><i style="background:var(--err)"></i>komenda nielegalna — zignorowana</span><span>przerywane DQ = dane zaplanowane w przyszłości</span>
+  </div>
+</div>
+
+<style>
+.bot{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}@media (max-width:900px){.bot{grid-template-columns:1fr}}
+#log{font-family:var(--mono);font-size:12px;max-height:260px;overflow:auto}#log div{padding:1px 0;border-bottom:1px solid var(--line)}
+#log .e{color:var(--err)}#log .d{color:var(--muted)}
+table.tt{border-collapse:collapse;font-size:12px;width:100%}table.tt td,table.tt th{border:1px solid var(--line);padding:3px 6px;text-align:center}table.tt th{color:var(--muted);font-weight:600}
+</style>
+<div class="bot">
+  <div class="panel"><h2>Dziennik</h2><div id="log"></div></div>
+  <div class="panel"><h2>Tablica prawdy komend</h2>
+    <table class="tt mono">
+      <tr><th>Komenda</th><th>CS#</th><th>RAS#</th><th>CAS#</th><th>WE#</th><th>Adres</th></tr>
+      <tr><td>NOP</td><td>0</td><td>1</td><td>1</td><td>1</td><td>–</td></tr>
+      <tr><td style="color:var(--act)">ACTIVATE</td><td>0</td><td>0</td><td>1</td><td>1</td><td>BA, wiersz</td></tr>
+      <tr><td style="color:var(--rd)">READ</td><td>0</td><td>1</td><td>0</td><td>1</td><td>BA, kolumna</td></tr>
+      <tr><td style="color:var(--wr)">WRITE</td><td>0</td><td>1</td><td>0</td><td>0</td><td>BA, kolumna</td></tr>
+      <tr><td style="color:var(--pre)">PRECHARGE</td><td>0</td><td>0</td><td>1</td><td>0</td><td>BA, A10=0</td></tr>
+      <tr><td style="color:var(--pre)">PRECHARGE ALL</td><td>0</td><td>0</td><td>1</td><td>0</td><td>A10=1</td></tr>
+    </table>
+    <p class="hint">Komendy są próbkowane na zboczu narastającym CLK. Dane READ pojawiają się na DQ po CL taktach, kolejne słowa burstu w kolejnych taktach (adresacja sekwencyjna z zawijaniem w obrębie BL). Dane WRITE podawane są w tym samym takcie co komenda. Nowy READ przerywa trwający burst. Model uproszczony: brak REFRESH, DQM i tRRD.</p>
+  </div>
+</div>
+</div>
+
+<script>
+const NB=4,NR=16,NC=16;
+const P={};
+const SIG={NOP:[0,1,1,1],ACT:[0,0,1,1],READ:[0,1,0,1],WRITE:[0,1,0,0],PRE:[0,0,1,0],PREA:[0,0,1,0]};
+const COL={ACT:'--act',READ:'--rd',WRITE:'--wr',PRE:'--pre',PREA:'--pre',NOP:'--nop'};
+let mem,banks,cycle,hist,dq,queue,logs,stats,selBank=0,timer=null;
+const $=id=>document.getElementById(id);
+const hex=v=>v.toString(16).toUpperCase().padStart(4,'0');
+const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+function readParams(){for(const k of['CL','tRCD','tRP','tRAS','tWR'])P[k]=Math.max(1,parseInt($('p'+k).value)||1);P.BL=parseInt($('pBL').value);}
+function reset(){
+  readParams();
+  mem=[];for(let b=0;b<NB;b++){mem[b]=[];for(let r=0;r<NR;r++){mem[b][r]=[];for(let c=0;c<NC;c++)mem[b][r][c]=(b<<12)|(r<<4)|c;}}
+  banks=[...Array(NB)].map(()=>({open:null,actT:-1e9,preT:-1e9,wrEnd:-1e9}));
+  cycle=0;hist=[];dq={};queue=[];logs=[];stats={hit:0,miss:0,empty:0,err:0,reads:0,writes:0};
+  render();
+}
+function burstCol(c,i){const m=P.BL-1;return (c&~m)|((c+i)&m);}
+
+function check(c){
+  const B=banks[c.b];
+  switch(c.op){
+    case 'ACT':
+      if(B.open!==null)return `Bank ${c.b} ma otwarty wiersz ${B.open} — najpierw PRECHARGE`;
+      if(cycle<B.preT+P.tRP)return `naruszenie tRP (brakuje ${B.preT+P.tRP-cycle} takt.)`;
+      return null;
+    case 'READ':case 'WRITE':
+      if(B.open===null)return `Bank ${c.b} zamknięty — brak aktywnego wiersza (wymagany ACTIVATE)`;
+      if(cycle<B.actT+P.tRCD)return `naruszenie tRCD (brakuje ${B.actT+P.tRCD-cycle} takt.)`;
+      if(c.op==='WRITE'){for(let i=0;i<P.BL;i++){const d=dq[cycle+i];if(d&&d.type==='R')return 'kolizja na DQ — trwa burst odczytu';}}
+      return null;
+    case 'PRE':return preErr(c.b);
+    case 'PREA':for(let b=0;b<NB;b++){const e=preErr(b);if(e)return e;}return null;
+  }
+  return null;
+}
+function preErr(b){const B=banks[b];if(B.open===null)return null;
+  if(cycle<B.actT+P.tRAS)return `Bank ${b}: naruszenie tRAS (brakuje ${B.actT+P.tRAS-cycle} takt.)`;
+  if(cycle<B.wrEnd+1+P.tWR)return `Bank ${b}: naruszenie tWR (brakuje ${B.wrEnd+1+P.tWR-cycle} takt.)`;return null;}
+
+function apply(c){
+  const B=banks[c.b];
+  if(c.op==='ACT'){B.open=c.r;B.actT=cycle;}
+  else if(c.op==='READ'){
+    for(const t in dq){if(+t>=cycle&&dq[t].type==='W')delete dq[t];}
+    for(const t in dq){if(+t>=cycle+P.CL&&dq[t].type==='R')delete dq[t];}
+    for(let i=0;i<P.BL;i++)dq[cycle+P.CL+i]={type:'R',b:c.b,r:B.open,c:burstCol(c.col,i)};
+    stats.reads++;
+  }else if(c.op==='WRITE'){
+    for(let i=0;i<P.BL;i++)dq[cycle+i]={type:'W',b:c.b,r:B.open,c:burstCol(c.col,i),v:(c.data+i)&0xFFFF};
+    B.wrEnd=cycle+P.BL-1;stats.writes++;
+  }else if(c.op==='PRE'){if(B.open!==null){B.open=null;B.preT=cycle;}}
+  else if(c.op==='PREA'){banks.forEach(x=>{if(x.open!==null){x.open=null;x.preT=cycle;}});}
+}
+function issue(c){
+  readParams();
+  const err=c.op==='NOP'?null:check(c);
+  const e={t:cycle,...c,err};
+  if(err)stats.err++;else apply(c);
+  const d=dq[cycle];
+  if(d){if(d.type==='W')mem[d.b][d.r][d.c]=d.v;e.dq={...d,v:d.type==='W'?d.v:mem[d.b][d.r][d.c]};delete dq[cycle];}
+  hist.push(e);
+  addLog(e);
+  cycle++;render();
+}
+function desc(e){
+  switch(e.op){case 'ACT':return `ACT   B${e.b} R${e.r}`;case 'READ':return `READ  B${e.b} C${e.col}`;case 'WRITE':return `WRITE B${e.b} C${e.col} ${hex(e.data)}`;
+    case 'PRE':return `PRE   B${e.b}`;case 'PREA':return 'PRE ALL';default:return 'NOP'+(e.note?'   ('+e.note+')':'');}
+}
+function addLog(e){
+  const L=[];
+  L.push([`T${e.t}  ${desc(e)}`+(e.err?`  ✕ ${e.err}`:''),e.err?'e':(e.op==='NOP'?'d':'')]);
+  if(e.dq)L.push([`T${e.t}  DQ ${e.dq.type==='R'?'→':'←'} 0x${hex(e.dq.v)}  (B${e.dq.b} R${e.dq.r} C${e.dq.c}) ${e.dq.type==='R'?'odczyt':'zapis'}`,'']);
+  logs.unshift(...L.reverse());logs.length=Math.min(logs.length,300);
+}
+
+/* --- kontroler --- */
+function fmtReq(q){return q.raw?desc(q.raw).trim():`${q.op==='READ'?'RD':'WR'} B${q.b} R${q.r} C${q.col}`;}
+function prep(q,B){ // PRE/ACT potrzebne dla żądania, lub null gdy wiersz gotowy, lub {wait}
+  if(B.open===q.r)return null;
+  if(B.open!==null)return preErr(q.b)?{wait:'tRAS/tWR'}:{op:'PRE',b:q.b};
+  return cycle<B.preT+P.tRP?{wait:'tRP'}:{op:'ACT',b:q.b,r:q.r};
+}
+function ctrlNext(){
+  if(!queue.length)return {op:'NOP'};
+  const q=queue[0];
+  if(q.raw){queue.shift();return q.raw;}
+  const B=banks[q.b];
+  if(q.cls===undefined){q.cls=B.open===q.r?'hit':B.open===null?'empty':'miss';stats[q.cls]++;}
+  let a=prep(q,B);
+  if(a===null){
+    const cmd={op:q.op,b:q.b,col:q.col,data:q.data};
+    let wait=null;
+    if(cycle<B.actT+P.tRCD)wait='tRCD';
+    else if(q.op==='READ'&&Object.keys(dq).some(t=>+t>=cycle&&dq[t].type==='W'))wait='zapis w toku';
+    else if(check(cmd))wait='DQ zajęte';
+    if(!wait){queue.shift();return cmd;}
+    a={wait};
+  }
+  if(a.op)return a;
+  if($('look').checked){
+    const used=new Set([q.b]);
+    for(let j=1;j<queue.length;j++){const o=queue[j];if(o.raw)break;
+      if(!used.has(o.b)){const x=prep(o,banks[o.b]);if(x&&x.op)return {...x,note:'lookahead'};}
+      used.add(o.b);}
+  }
+  return {op:'NOP',note:'czekam: '+a.wait};
+}
+function tick(){issue(ctrlNext());}
+
+/* --- render --- */
+function bankState(b){const B=banks[b];
+  if(B.open===null){const l=B.preT+P.tRP-cycle;return l>0?['PRE',`PRECHARGE ${l}`]:['IDLE','IDLE'];}
+  const l=B.actT+P.tRCD-cycle;return l>0?['ACT',`R${B.open} tRCD ${l}`]:['OPEN',`R${B.open} OTWARTY`];
+}
+function render(){
+  const last=hist[hist.length-1];
+  const cur=last&&last.dq?last.dq:null;
+  let h='';
+  for(let b=0;b<NB;b++){
+    const B=banks[b],[sc,st]=bankState(b);
+    h+=`<div class="bank${b===selBank?' sel':''}" data-b="${b}"><div class="bh"><span>Bank ${b}</span><span class="badge st-${sc}">${st}</span></div><div class="arr">`;
+    for(let r=0;r<NR;r++)for(let c=0;c<NC;c++){
+      let cl='cel';if(B.open===r)cl+=' open';
+      if(last&&last.op==='ACT'&&!last.err&&last.b===b&&last.r===r)cl+=' wl';
+      if(cur&&cur.b===b&&cur.r===r&&cur.c===c)cl+=cur.type==='R'?' hitR':' hitW';
+      h+=`<div class="${cl}" data-r="${r}" data-c="${c}" title="B${b} R${r} C${c} = 0x${hex(mem[b][r][c])}"></div>`;
+    }
+    h+=`</div><div class="rb">`;
+    for(let c=0;c<NC;c++){let cl='cel';if(B.open!==null)cl+=' full';if(cur&&cur.b===b&&B.open===cur.r&&cur.c===c)cl+=cur.type==='R'?' hitR':' hitW';h+=`<div class="${cl}"></div>`;}
+    h+=`</div><div class="rbl">bufor wiersza (wzmacniacze)</div></div>`;
+  }
+  $('banks').innerHTML=h;
+  const SB=banks[selBank];
+  let d=`<b>Bank ${selBank}</b> — bufor wiersza: `;
+  if(SB.open===null)d+='<span class="muted">pusty (bank w stanie precharge/idle)</span>';
+  else{d+=`wiersz ${SB.open}`;for(let k=0;k<2;k++){d+='<div class="hexrow">';for(let c=k*8;c<k*8+8;c++){const on=cur&&cur.b===selBank&&cur.r===SB.open&&cur.c===c;d+=`<span class="${on?'on':''}" title="C${c}">${hex(mem[selBank][SB.open][c])}</span>`;}d+='</div>';}}
+  $('detail').innerHTML=d;
+  $('stats').innerHTML=`<span>Takt</span><b>${cycle}</b><span>Row hit</span><b>${stats.hit}</b><span>Row miss</span><b>${stats.miss}</b><span>Bank pusty</span><b>${stats.empty}</b><span>READ / WRITE</span><b>${stats.reads} / ${stats.writes}</b><span>Błędy</span><b style="color:${stats.err?'var(--err)':'inherit'}">${stats.err}</b>`;
+  $('queue').innerHTML=queue.length?'Kolejka: '+queue.map(fmtReq).join(' → '):'<span class="muted">Kolejka kontrolera pusta</span>';
+  $('log').innerHTML=logs.map(([t,c])=>`<div class="${c}">${t.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</div>`).join('');
+  drawWave();
+}
+
+function drawWave(){
+  const svg=$('wave'),W=svg.clientWidth||800,lw=52,rows=['CLK','CMD','CS#','RAS#','CAS#','WE#','BA','A','DQ'],rh=26,top=6;
+  const n=Math.max(10,Math.floor((W-lw)/40)),fut=Math.min(P.CL+P.BL,Math.floor(n/3)),start=Math.max(0,cycle-(n-fut)),cw=(W-lw)/n;
+  const fg=cssv('--fg'),mu=cssv('--muted'),ln=cssv('--line');
+  let s='';
+  const X=t=>lw+(t-start)*cw;
+  rows.forEach((r,i)=>{const y=top+i*rh;s+=`<text class="lbl" x="0" y="${y+rh/2+4}">${r}</text><line x1="${lw}" x2="${W}" y1="${y+rh}" y2="${y+rh}" stroke="${ln}" stroke-width="0.5"/>`;});
+  for(let t=start;t<start+n;t++){const x=X(t);s+=`<line x1="${x}" x2="${x}" y1="${top}" y2="${top+rows.length*rh}" stroke="${ln}" stroke-width="0.5" stroke-dasharray="2 3"/>`;
+    if((t-start)%2===0||cw>30)s+=`<text x="${x+2}" y="${top+rows.length*rh+12}" fill="${mu}" style="fill:${mu}">${t}</text>`;}
+  // CLK
+  {const y=top,hi=y+5,lo=y+rh-5;let p=`M${X(start)} ${lo}`;for(let t=start;t<start+n;t++){const x=X(t);p+=` L${x} ${lo} L${x} ${hi} L${x+cw/2} ${hi} L${x+cw/2} ${lo}`;}p+=` L${X(start+n)} ${lo}`;s+=`<path d="${p}" fill="none" stroke="${fg}" stroke-width="1.3"/>`;}
+  // bits
+  for(let k=0;k<4;k++){const y=top+(2+k)*rh,hi=y+5,lo=y+rh-5;let p='',prev=null;
+    for(let t=start;t<Math.min(cycle,start+n);t++){const v=SIG[hist[t].op][k],yy=v?hi:lo,x=X(t);p+=prev===null?`M${x} ${yy}`:` L${x} ${prev} L${x} ${yy}`;p+=` L${x+cw} ${yy}`;prev=yy;}
+    if(p)s+=`<path d="${p}" fill="none" stroke="${fg}" stroke-width="1.3"/>`;}
+  const box=(t,row,txt,color,dash)=>{const x=X(t)+1,y=top+row*rh+4,w=cw-2,h=rh-8,c=4;
+    s+=`<path d="M${x} ${y+h/2} L${x+c} ${y} L${x+w-c} ${y} L${x+w} ${y+h/2} L${x+w-c} ${y+h} L${x+c} ${y+h} Z" fill="${color}" fill-opacity="${dash?0.08:0.18}" stroke="${color}" stroke-width="1.1" ${dash?'stroke-dasharray="3 2"':''}/>`;
+    s+=`<text x="${x+w/2}" y="${y+h/2+3.5}" text-anchor="middle" style="fill:${color}">${txt}</text>`;};
+  const idle=(t,row)=>{const y=top+row*rh+rh/2;s+=`<line x1="${X(t)}" x2="${X(t)+cw}" y1="${y}" y2="${y}" stroke="${mu}" stroke-width="1"/>`;};
+  for(let t=start;t<start+n;t++){
+    if(t<cycle){const e=hist[t],col=e.err?cssv('--err'):cssv(COL[e.op]);
+      if(e.op==='NOP'){idle(t,1);idle(t,6);idle(t,7);}
+      else{box(t,1,(e.err?'✕':'')+(e.op==='PREA'?'PRA':e.op==='WRITE'?'WR':e.op==='READ'?'RD':e.op),col);
+        if(e.op==='PREA')idle(t,6);else box(t,6,e.b,col);
+        box(t,7,e.op==='ACT'?'R'+e.r:e.op==='PRE'?'A10=0':e.op==='PREA'?'A10=1':'C'+e.col,col);}
+      if(e.dq)box(t,8,hex(e.dq.v),cssv(e.dq.type==='R'?'--rd':'--wr'));else idle(t,8);
+    }else{const d=dq[t];if(d)box(t,8,d.type==='R'?'R?':hex(d.v),cssv(d.type==='R'?'--rd':'--wr'),true);}
+  }
+  const xc=X(cycle);s+=`<rect x="${xc}" y="${top}" width="${X(start+n)-xc}" height="${rows.length*rh}" fill="${mu}" fill-opacity="0.06"/><line x1="${xc}" x2="${xc}" y1="${top-4}" y2="${top+rows.length*rh}" stroke="${cssv('--acc')}" stroke-width="2"/><text x="${xc+3}" y="${top+rows.length*rh+24}" style="fill:${cssv('--acc')}">następny takt →</text>`;
+  svg.setAttribute('height',top+rows.length*rh+30);svg.innerHTML=s;
+}
+
+/* --- UI --- */
+function inp(){return{b:+$('iB').value,r:clamp(+$('iR').value,0,15),col:clamp(+$('iC').value,0,15),data:(parseInt($('iD').value,16)||0)&0xFFFF};}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v|0));}
+document.querySelectorAll('[data-op]').forEach(bt=>bt.onclick=()=>{const v=inp();issue({op:bt.dataset.op,b:v.b,r:v.r,col:v.col,data:v.data});});
+$('qR').onclick=()=>{const v=inp();queue.push({op:'READ',...v});render();};
+$('qW').onclick=()=>{const v=inp();queue.push({op:'WRITE',...v});render();};
+$('tick').onclick=tick;
+$('reset').onclick=()=>{stop();reset();};
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Start';}
+function run(){timer=setInterval(()=>{tick();if(!queue.length&&!Object.keys(dq).length)stop();},+$('spd').max+80-+$('spd').value);$('play').textContent='Stop';}
+$('play').onclick=()=>{if(timer)stop();else run();};
+$('spd').oninput=()=>{if(timer){stop();run();}};
+document.querySelectorAll('.params input,.params select').forEach(e=>e.onchange=()=>{readParams();render();});
+$('banks').onclick=ev=>{const bk=ev.target.closest('.bank');if(!bk)return;selBank=+bk.dataset.b;$('iB').value=selBank;
+  const c=ev.target.closest('.cel');if(c&&c.dataset.r!==undefined){$('iR').value=c.dataset.r;$('iC').value=c.dataset.c;}render();};
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();tick();}});
+window.addEventListener('resize',drawWave);
+const SCN={
+  hit:[{op:'READ',b:0,r:2,col:0},{op:'READ',b:0,r:2,col:4},{op:'READ',b:0,r:2,col:8}],
+  miss:[{op:'READ',b:0,r:2,col:0},{op:'READ',b:0,r:7,col:0}],
+  wr:[{op:'WRITE',b:1,r:3,col:4,data:0xBEEF},{op:'READ',b:1,r:3,col:4}],
+  il:[{op:'READ',b:0,r:1,col:0},{op:'READ',b:1,r:5,col:0},{op:'READ',b:2,r:9,col:0},{op:'READ',b:3,r:12,col:0}],
+  err:[{raw:{op:'ACT',b:0,r:3}},{raw:{op:'READ',b:0,col:0}},{raw:{op:'NOP'}},{raw:{op:'READ',b:0,col:0}},{raw:{op:'PRE',b:0}},{raw:{op:'NOP'}},{raw:{op:'NOP'}},{raw:{op:'PRE',b:0}},{raw:{op:'READ',b:0,col:0}}]
+};
+$('load').onclick=()=>{stop();reset();queue=SCN[$('scn').value].map(q=>({...q,data:q.data||0}));render();};
+reset();
+</script>
+</body>
+</html>
